@@ -2,6 +2,7 @@ param(
     [string]$ApiUrl = "http://localhost:5000",
     [string]$NotificationUrl = "http://localhost:5002",
     [string]$ClientUrl = "http://localhost:5003",
+    [decimal]$MaximumOrderAmount = 100000000,
     [switch]$TestRabbitMqRecovery,
     [switch]$TestContainerRestart
 )
@@ -33,18 +34,23 @@ function Send-JsonRequest {
 }
 
 function New-TestOrder {
+    param(
+        [decimal]$FirstUnitPrice = 10,
+        [decimal]$SecondUnitPrice = 20
+    )
+
     $body = @{
         customerName = "Smoke Test"
         items = @(
             @{
                 productName = "Test Product One"
                 quantity = 1
-                unitPrice = 10
+                unitPrice = $FirstUnitPrice
             },
             @{
                 productName = "Test Product Two"
                 quantity = 2
-                unitPrice = 20
+                unitPrice = $SecondUnitPrice
             }
         )
     }
@@ -189,6 +195,17 @@ try {
 
     $completedOrder = Wait-ForOrderStatus -OrderId $order.id -ExpectedStatus "Completed"
     Write-Output "Order processing: $($completedOrder.id) reached $($completedOrder.status)"
+
+    $atLimitOrder = New-TestOrder -FirstUnitPrice $MaximumOrderAmount -SecondUnitPrice 0
+    if ($atLimitOrder.totalAmount -ne $MaximumOrderAmount) {
+        throw "Expected the boundary test order total to equal $MaximumOrderAmount."
+    }
+    $atLimitOrder = Wait-ForOrderStatus -OrderId $atLimitOrder.id -ExpectedStatus "Completed"
+    Write-Output "Order amount limit boundary: $($atLimitOrder.id) reached $($atLimitOrder.status)"
+
+    $failedOrder = New-TestOrder -FirstUnitPrice ($MaximumOrderAmount + 1)
+    $failedOrder = Wait-ForOrderStatus -OrderId $failedOrder.id -ExpectedStatus "Failed"
+    Write-Output "Order amount limit: $($failedOrder.id) reached $($failedOrder.status)"
 
     if ($TestRabbitMqRecovery) {
         docker compose stop rabbitmq

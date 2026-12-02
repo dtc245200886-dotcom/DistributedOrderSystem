@@ -53,6 +53,7 @@ services:
       RabbitMQ__HostName: rabbitmq
       RabbitMQ__UserName: ${RABBITMQ_USER:-orderapp}
       RabbitMQ__Password: ${RABBITMQ_PASSWORD:-orderapp_dev_password}
+      OrderProcessing__MaxOrderAmount: ${ORDER_MAX_AMOUNT:-100000000}
       Cors__AllowedOrigins__0: "http://localhost:${ORDER_CLIENT_PORT:-5003}"
       Cors__AllowedOrigins__1: http://localhost:5008
       ASPNETCORE_URLS: http://+:8080

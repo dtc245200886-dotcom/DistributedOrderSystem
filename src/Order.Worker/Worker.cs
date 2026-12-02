@@ -26,6 +26,16 @@ public class Worker : BackgroundService
     {
         _logger.LogInformation("Order.Worker is starting at: {time}", DateTimeOffset.Now);
 
+        var maxOrderAmount = _configuration.GetValue<decimal?>("OrderProcessing:MaxOrderAmount");
+        if (maxOrderAmount is null or <= 0)
+        {
+            throw new InvalidOperationException("OrderProcessing:MaxOrderAmount must be configured as a positive amount.");
+        }
+
+        _logger.LogInformation(
+            "Orders exceeding {MaxOrderAmount} VND will fail processing.",
+            maxOrderAmount.Value);
+
         var hostName = _configuration["RabbitMQ:HostName"] ?? "localhost";
         var port = int.Parse(_configuration["RabbitMQ:Port"] ?? "5672");
         var userName = _configuration["RabbitMQ:UserName"] ?? "guest";
@@ -107,7 +117,7 @@ public class Worker : BackgroundService
                     var messageId = Guid.TryParse(ea.BasicProperties.MessageId, out var parsedMessageId)
                         ? parsedMessageId
                         : orderEvent.OrderId;
-                    await ProcessOrderAsync(orderEvent, messageId, stoppingToken);
+                    await ProcessOrderAsync(orderEvent, messageId, maxOrderAmount.Value, stoppingToken);
 
                     // Xác nhận đã xử lý xong message (Acknowledge)
                     await channel.BasicAckAsync(ea.DeliveryTag, multiple: false);
@@ -161,6 +171,7 @@ public class Worker : BackgroundService
     private async Task ProcessOrderAsync(
         OrderCreatedEvent orderEvent,
         Guid messageId,
+        decimal maxOrderAmount,
         CancellationToken stoppingToken)
     {
         using var scope = _serviceProvider.CreateScope();
@@ -238,6 +249,23 @@ public class Worker : BackgroundService
 
         // Giả lập thời gian xử lý nghiệp vụ (ví dụ: đóng gói, kiểm tra kho...) trong 3 giây
         await Task.Delay(3000, stoppingToken);
+
+        if (order.TotalAmount > maxOrderAmount)
+        {
+            await ChangeStatusAndEnqueueEventAsync(
+                dbContext,
+                order,
+                OrderStatus.Failed,
+                "Đơn hàng vượt quá hạn mức xử lý.",
+                stoppingToken,
+                messageId);
+            _logger.LogWarning(
+                "Order {OrderId} failed because its total {TotalAmount} VND exceeds the limit of {MaxOrderAmount} VND.",
+                order.Id,
+                order.TotalAmount,
+                maxOrderAmount);
+            return;
+        }
 
         // Bước 2: Chuyển sang Completed
         await ChangeStatusAndEnqueueEventAsync(

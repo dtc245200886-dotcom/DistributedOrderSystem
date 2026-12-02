@@ -25,6 +25,7 @@ Thông tin đăng nhập mặc định trong Compose chỉ dùng cho môi trư�
 | `POSTGRES_PASSWORD` | `postgres` |
 | `RABBITMQ_USER` | `orderapp` |
 | `RABBITMQ_PASSWORD` | `orderapp_dev_password` |
+| `ORDER_MAX_AMOUNT` | `100000000` VND |
 | `ORDER_API_PORT` | `5000` |
 | `NOTIFICATION_PORT` | `5002` |
 | `ORDER_CLIENT_PORT` | `5003` |
@@ -42,7 +43,7 @@ API cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreS
 
 1. Ứng dụng khách gửi `POST /orders` đến Order API.
 2. API kiểm tra dữ liệu, sau đó lưu đơn hàng ở trạng thái `Pending` cùng event trong outbox bằng một transaction cơ sở dữ liệu.
-3. Order Worker nhận event và cập nhật đơn hàng từ `Pending` sang `Processing`, rồi `Completed`; đơn có dữ liệu đã lưu không hợp lệ hoặc trạng thái không được hỗ trợ sẽ chuyển sang `Failed`.
+3. Order Worker nhận event và cập nhật đơn hàng từ `Pending` sang `Processing`. Sau thời gian xử lý mô phỏng, đơn có tổng tiền vượt `ORDER_MAX_AMOUNT` sẽ chuyển sang `Failed`; các đơn còn lại chuyển sang `Completed`. Đơn có dữ liệu đã lưu không hợp lệ hoặc trạng thái không được hỗ trợ cũng chuyển sang `Failed`.
 4. Worker ghi thay đổi trạng thái và event tương ứng vào outbox trong cùng transaction. Outbox publisher của API gửi các event đang chờ vào RabbitMQ và thử lại khi broker tạm thời gián đoạn.
 5. Notification Service chuyển tiếp event trạng thái đến các client SignalR đang theo dõi đơn hàng. Giao diện client cập nhật trạng thái theo thời gian thực.
 
@@ -50,7 +51,7 @@ Outbox giúp hệ thống có thể tiếp tục gửi event khi RabbitMQ tạm 
 
 Worker lưu ID message đã xử lý trong PostgreSQL cùng transaction cập nhật trạng thái cuối và outbox, để bỏ qua message đơn hàng được giao lại. RabbitMQ automatic recovery được bật cho các service; API outbox và các consumer cũng thử kết nối lại khi broker tạm thời không sẵn sàng. Các service .NET xuất log dạng JSON ra console.
 
-Hiện tại, `Failed` được dùng khi dữ liệu đơn đã lưu không hợp lệ hoặc trạng thái lưu không được hỗ trợ. API từ chối request không hợp lệ ngay từ đầu, vì vậy các đơn tạo bình thường sẽ theo luồng thành công trừ khi bổ sung quy tắc thất bại nghiệp vụ.
+Giới hạn mặc định là 100.000.000 VND; có thể thay đổi bằng biến môi trường `ORDER_MAX_AMOUNT` hoặc cấu hình `OrderProcessing:MaxOrderAmount` của Worker. Đơn có tổng tiền đúng bằng giới hạn vẫn được chấp nhận; chỉ đơn vượt giới hạn mới thất bại theo quy tắc này.
 
 Order API cung cấp các endpoint:
 
@@ -71,7 +72,7 @@ docker compose config
 docker compose build
 ```
 
-Để kiểm thử toàn luồng, khởi chạy Compose, tạo một đơn hợp lệ trên giao diện web, rồi xác nhận trạng thái chuyển đến `Completed` và nhận được thông báo `Processing` cùng `Completed`. Để kiểm tra khả năng phục hồi, tạm dừng RabbitMQ, tạo đơn (API vẫn lưu đơn), sau đó khởi động lại RabbitMQ và xác nhận đơn được xử lý hoàn tất.
+Để kiểm thử toàn luồng, khởi chạy Compose, tạo một đơn hợp lệ trên giao diện web, rồi xác nhận trạng thái chuyển đến `Completed` và nhận được thông báo `Processing` cùng `Completed`. Smoke test cũng xác nhận đơn vượt `ORDER_MAX_AMOUNT` chuyển sang `Failed`; nếu đổi ngưỡng, truyền cùng giá trị vào `-MaximumOrderAmount`. Để kiểm tra khả năng phục hồi, tạm dừng RabbitMQ, tạo đơn (API vẫn lưu đơn), sau đó khởi động lại RabbitMQ và xác nhận đơn được xử lý hoàn tất.
 
 Có thể chạy smoke test cho API từ thư mục gốc:
 
