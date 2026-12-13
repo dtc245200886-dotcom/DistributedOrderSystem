@@ -36,15 +36,23 @@ public class Worker : BackgroundService
             "Orders exceeding {MaxOrderAmount} VND will fail processing.",
             maxOrderAmount.Value);
 
-        var hostName = _configuration["RabbitMQ:HostName"] ?? "localhost";
-        var port = int.Parse(_configuration["RabbitMQ:Port"] ?? "5672");
-        var userName = _configuration["RabbitMQ:UserName"] ?? "guest";
-        var password = _configuration["RabbitMQ:Password"] ?? "guest";
+        var hostName = _configuration["RabbitMQ:HostName"];
+        var port = _configuration.GetValue<int?>("RabbitMQ:Port");
+        var userName = _configuration["RabbitMQ:UserName"];
+        var password = _configuration["RabbitMQ:Password"];
+        if (string.IsNullOrWhiteSpace(hostName) ||
+            string.IsNullOrWhiteSpace(userName) ||
+            string.IsNullOrWhiteSpace(password) ||
+            port is null or <= 0 or > 65535)
+        {
+            throw new InvalidOperationException(
+                "RabbitMQ:HostName, RabbitMQ:Port, RabbitMQ:UserName, and RabbitMQ:Password must be configured.");
+        }
 
         var factory = new ConnectionFactory
         {
             HostName = hostName,
-            Port = port,
+            Port = port.Value,
             UserName = userName,
             Password = password,
             AutomaticRecoveryEnabled = true,

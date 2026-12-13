@@ -6,7 +6,13 @@ Dự án minh họa xử lý đơn hàng trên .NET 10, gồm ASP.NET Core Minim
 
 Yêu cầu: Docker Desktop có hỗ trợ Docker Compose.
 
-Mở PowerShell tại thư mục gốc của repository và chạy:
+Lần đầu chạy, tạo file cấu hình local từ mẫu và thay các mật khẩu placeholder:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+`.env` được Git bỏ qua; không commit mật khẩu thật. Sau đó mở PowerShell tại thư mục gốc và chạy:
 
 ```powershell
 docker compose up --build
@@ -16,15 +22,15 @@ Mở ứng dụng khách tại <http://localhost:5003>. Order API chạy tại <
 
 Image của Order API và Worker cài thêm `libgssapi-krb5-2` để driver PostgreSQL có thể nạp thư viện GSSAPI trong môi trường Linux.
 
-Thông tin đăng nhập mặc định trong Compose chỉ dùng cho môi trường phát triển cục bộ. Có thể thay đổi bằng biến môi trường hoặc file `.env` cục bộ:
+Giá trị mật khẩu trong `.env.example` chỉ là placeholder cần thay trước khi chạy. Compose yêu cầu có `POSTGRES_PASSWORD` và `RABBITMQ_PASSWORD`; các service nhận connection string và thông tin broker từ environment, không lưu mật khẩu trong `appsettings.json`.
 
 | Biến | Giá trị mặc định |
 | --- | --- |
 | `POSTGRES_DB` | `order_db` |
 | `POSTGRES_USER` | `postgres` |
-| `POSTGRES_PASSWORD` | `postgres` |
+| `POSTGRES_PASSWORD` | đặt trong `.env` |
 | `RABBITMQ_USER` | `orderapp` |
-| `RABBITMQ_PASSWORD` | `orderapp_dev_password` |
+| `RABBITMQ_PASSWORD` | đặt trong `.env` |
 | `ORDER_MAX_AMOUNT` | `100000000` VND |
 | `ORDER_API_PORT` | `5000` |
 | `NOTIFICATION_PORT` | `5002` |
@@ -45,7 +51,7 @@ API cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreS
 2. API kiểm tra dữ liệu, sau đó lưu đơn hàng ở trạng thái `Pending` cùng event trong outbox bằng một transaction cơ sở dữ liệu.
 3. Order Worker nhận event và cập nhật đơn hàng từ `Pending` sang `Processing`. Sau thời gian xử lý mô phỏng, đơn có tổng tiền vượt `ORDER_MAX_AMOUNT` sẽ chuyển sang `Failed`; các đơn còn lại chuyển sang `Completed`. Đơn có dữ liệu đã lưu không hợp lệ hoặc trạng thái không được hỗ trợ cũng chuyển sang `Failed`.
 4. Worker ghi thay đổi trạng thái và event tương ứng vào outbox trong cùng transaction. Outbox publisher của API gửi các event đang chờ vào RabbitMQ và thử lại khi broker tạm thời gián đoạn.
-5. Notification Service chuyển tiếp event trạng thái đến các client SignalR đang theo dõi đơn hàng. Giao diện client cập nhật trạng thái theo thời gian thực.
+5. Notification Service chuyển tiếp event trạng thái đến các client SignalR đang theo dõi đơn hàng. Giao diện client cập nhật trạng thái theo thời gian thực; thư viện SignalR JavaScript 10.0.0 được phục vụ từ `wwwroot` nên trình duyệt không cần tải thư viện từ CDN. Giấy phép MIT đi kèm thư viện tại `src/Order.Client/wwwroot/lib/microsoft-signalr/LICENSE.txt`.
 
 Outbox giúp hệ thống có thể tiếp tục gửi event khi RabbitMQ tạm thời không hoạt động. Cơ chế gửi là **at-least-once**: nếu tiến trình dừng sau khi RabbitMQ xác nhận event nhưng trước khi outbox được đánh dấu đã gửi, event có thể được gửi lặp lại. Vì vậy, consumer nên xử lý được trường hợp nhận event trùng.
 
@@ -68,8 +74,19 @@ Chạy các lệnh sau từ thư mục gốc:
 ```powershell
 dotnet restore DistributedOrderSystem.slnx
 dotnet build DistributedOrderSystem.slnx --no-restore
+dotnet test DistributedOrderSystem.slnx --no-build
 docker compose config
 docker compose build
+```
+
+Test project `tests/Order.API.Tests` dùng SQLite in-memory riêng cho từng test, không ghi vào PostgreSQL của Compose. Các test bao phủ validation, tạo đơn và lưu outbox, tra cứu danh sách/chi tiết, cùng phản hồi 404. Smoke test PowerShell kiểm tra luồng giữa các service đang chạy.
+
+Schema PostgreSQL được quản lý bằng EF Core migrations trong `src/Order.Persistence/Migrations`; Order API tự áp dụng migration khi khởi động. Database cũ có đủ schema hiện tại sẽ được đánh dấu ở migration nền để giữ nguyên dữ liệu; schema cũ thiếu bảng hoặc cột cần thiết sẽ làm API báo lỗi rõ ràng thay vì tự tạo đè lên database. Sao lưu database trước khi triển khai thay đổi schema.
+
+Tạo migration cho thay đổi model mới bằng lệnh sau từ thư mục gốc:
+
+```powershell
+dotnet ef migrations add <MigrationName> --project src/Order.Persistence/Order.Persistence.csproj --startup-project src/Order.API/Order.API.csproj --context OrderDbContext --output-dir Migrations
 ```
 
 Để kiểm thử toàn luồng, khởi chạy Compose, tạo một đơn hợp lệ trên giao diện web, rồi xác nhận trạng thái chuyển đến `Completed` và nhận được thông báo `Processing` cùng `Completed`. Smoke test cũng xác nhận đơn vượt `ORDER_MAX_AMOUNT` chuyển sang `Failed`; nếu đổi ngưỡng, truyền cùng giá trị vào `-MaximumOrderAmount`. Để kiểm tra khả năng phục hồi, tạm dừng RabbitMQ, tạo đơn (API vẫn lưu đơn), sau đó khởi động lại RabbitMQ và xác nhận đơn được xử lý hoàn tất.

@@ -25,12 +25,25 @@ public class OutboxPublisher : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var hostName = _configuration["RabbitMQ:HostName"];
+        var userName = _configuration["RabbitMQ:UserName"];
+        var password = _configuration["RabbitMQ:Password"];
+        var port = _configuration.GetValue<int?>("RabbitMQ:Port");
+        if (string.IsNullOrWhiteSpace(hostName) ||
+            string.IsNullOrWhiteSpace(userName) ||
+            string.IsNullOrWhiteSpace(password) ||
+            port is null or <= 0 or > 65535)
+        {
+            throw new InvalidOperationException(
+                "RabbitMQ:HostName, RabbitMQ:Port, RabbitMQ:UserName, and RabbitMQ:Password must be configured.");
+        }
+
         var factory = new ConnectionFactory
         {
-            HostName = _configuration["RabbitMQ:HostName"] ?? "localhost",
-            Port = int.Parse(_configuration["RabbitMQ:Port"] ?? "5672"),
-            UserName = _configuration["RabbitMQ:UserName"] ?? "guest",
-            Password = _configuration["RabbitMQ:Password"] ?? "guest",
+            HostName = hostName,
+            Port = port.Value,
+            UserName = userName,
+            Password = password,
             AutomaticRecoveryEnabled = true,
             NetworkRecoveryInterval = TimeSpan.FromSeconds(5)
         };

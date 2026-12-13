@@ -21,5 +21,10 @@ public class OrderDbContext : DbContext
             .WithOne()
             .HasForeignKey(i => i.OrderId)
             .OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<OutboxMessage>()
+            .HasIndex(message => new { message.PublishedAt, message.CreatedAt });
+        modelBuilder.Entity<ProcessedMessage>()
+            .HasKey(message => message.Id)
+            .HasName("ProcessedMessages_pkey");
     }
 }

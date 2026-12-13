@@ -11,8 +11,16 @@ builder.Logging.ClearProviders();
 builder.Logging.AddJsonConsole();
 
 // Add services to the container
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddDbContext<OrderDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+{
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        throw new InvalidOperationException("ConnectionStrings:DefaultConnection must be configured.");
+    }
+
+    options.UseNpgsql(connectionString);
+});
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
@@ -48,26 +56,11 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
     Predicate = check => check.Tags.Contains("ready")
 }).WithTags("health");
 
-// Ensure the initial schema exists and add the outbox table to existing databases.
+// Apply schema changes on startup; legacy databases are baselined by DatabaseInitializer.
 using (var scope = app.Services.CreateScope())
 {
     var dbContext = scope.ServiceProvider.GetRequiredService<OrderDbContext>();
-    dbContext.Database.EnsureCreated();
-    dbContext.Database.ExecuteSqlRaw("""
-        CREATE TABLE IF NOT EXISTS "OutboxMessages" (
-            "Id" uuid PRIMARY KEY,
-            "EventType" varchar(100) NOT NULL,
-            "Payload" text NOT NULL,
-            "CreatedAt" timestamp with time zone NOT NULL,
-            "PublishedAt" timestamp with time zone NULL
-        );
-        CREATE INDEX IF NOT EXISTS "IX_OutboxMessages_PublishedAt_CreatedAt"
-            ON "OutboxMessages" ("PublishedAt", "CreatedAt");
-        CREATE TABLE IF NOT EXISTS "ProcessedMessages" (
-            "Id" uuid PRIMARY KEY,
-            "ProcessedAt" timestamp with time zone NOT NULL
-        );
-        """);
+    await DatabaseInitializer.MigrateAsync(dbContext, app.Logger);
 }
 
 // Endpoint 1: POST /orders - Tạo đơn hàng mới
@@ -214,3 +207,5 @@ app.MapGet("/orders/{id:guid}", async (Guid id, OrderDbContext db) =>
 .WithName("GetOrderById");
 
 app.Run();
+
+public partial class Program { }

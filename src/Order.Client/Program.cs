@@ -2,8 +2,12 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Logging.ClearProviders();
 builder.Logging.AddJsonConsole();
 builder.Services.AddHealthChecks();
-var orderApiUrl = builder.Configuration["Services:OrderApiUrl"] ?? "http://localhost:5227";
-var notificationHubUrl = builder.Configuration["Services:NotificationHubUrl"] ?? "http://localhost:5144/orderHub";
+var orderApiUrl = builder.Configuration["Services:OrderApiUrl"];
+var notificationHubUrl = builder.Configuration["Services:NotificationHubUrl"];
+if (string.IsNullOrWhiteSpace(orderApiUrl) || string.IsNullOrWhiteSpace(notificationHubUrl))
+{
+    throw new InvalidOperationException("Services:OrderApiUrl and Services:NotificationHubUrl must be configured.");
+}
 
 var app = builder.Build();
 
