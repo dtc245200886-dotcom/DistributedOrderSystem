@@ -107,6 +107,7 @@ services:
       dockerfile: Dockerfile.notification
     container_name: notification_service
     environment:
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-order_db};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.}"
       RabbitMQ__HostName: rabbitmq
       RabbitMQ__UserName: ${RABBITMQ_USER:-orderapp}
       RabbitMQ__Password: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env.}
@@ -116,6 +117,10 @@ services:
     ports:
       - "${NOTIFICATION_PORT:-5002}:8080"
     depends_on:
+      postgres:
+        condition: service_healthy
+      order-api:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     networks:

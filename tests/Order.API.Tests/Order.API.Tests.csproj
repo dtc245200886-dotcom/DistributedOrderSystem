@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Order.API\Order.API.csproj" />
+    <ProjectReference Include="..\..\src\Notification.Service\Notification.Service.csproj" Aliases="NotificationService" />
   </ItemGroup>
 
 </Project>

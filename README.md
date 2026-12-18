@@ -43,7 +43,7 @@ Lệnh `docker compose down` dừng và xóa các container nhưng giữ lại v
 
 Các container dùng chính sách `restart: unless-stopped`: Docker tự khởi động lại container nếu tiến trình bị dừng bất ngờ và khởi động lại sau khi Docker daemon chạy lại. Container đã được dừng chủ động bằng `docker compose stop` sẽ không tự chạy lại cho đến khi dùng `docker compose start`.
 
-API cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreSQL); Notification Service cung cấp `/health/live` và `/health/ready` (readiness kiểm tra consumer RabbitMQ); Client cung cấp `/health/live`. Compose dùng các endpoint này để theo dõi các ứng dụng web và kiểm tra tiến trình Worker riêng.
+API cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreSQL); Notification Service cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreSQL và consumer RabbitMQ); Client cung cấp `/health/live`. Compose dùng các endpoint này để theo dõi các ứng dụng web và kiểm tra tiến trình Worker riêng.
 
 ## Các service và luồng xử lý
 
@@ -55,7 +55,9 @@ API cung cấp `/health/live` và `/health/ready` (readiness kiểm tra PostgreS
 
 Outbox giúp hệ thống có thể tiếp tục gửi event khi RabbitMQ tạm thời không hoạt động. Cơ chế gửi là **at-least-once**: nếu tiến trình dừng sau khi RabbitMQ xác nhận event nhưng trước khi outbox được đánh dấu đã gửi, event có thể được gửi lặp lại. Vì vậy, consumer nên xử lý được trường hợp nhận event trùng.
 
-Worker lưu ID message đã xử lý trong PostgreSQL cùng transaction cập nhật trạng thái cuối và outbox, để bỏ qua message đơn hàng được giao lại. RabbitMQ automatic recovery được bật cho các service; API outbox và các consumer cũng thử kết nối lại khi broker tạm thời không sẵn sàng. Các service .NET xuất log dạng JSON ra console.
+Worker lưu ID message đã xử lý trong PostgreSQL cùng transaction cập nhật trạng thái cuối và outbox, để bỏ qua message đơn hàng được giao lại. Notification Service cũng lưu ID event trạng thái sau khi gửi SignalR thành công để bỏ qua event được giao lại. Nếu tiến trình dừng giữa lúc gửi SignalR và lưu ID, client vẫn có thể nhận event lặp; hệ thống dùng giao nhận at-least-once, không cam kết exactly-once.
+
+Khi xử lý message gặp lỗi tạm thời, consumer thử lại tối đa 3 lần, cách nhau 5 giây; message vẫn lỗi sau các lần thử sẽ được đưa vào dead-letter queue. Message sai định dạng cũng được chuyển thẳng vào dead-letter queue để không bị bỏ mất âm thầm. Các queue là `order.created.dead-letter.queue` và `order.status.changed.dead-letter.queue`; cần kiểm tra và xử lý thủ công message ở đây. RabbitMQ automatic recovery được bật cho các service; API outbox và các consumer cũng thử kết nối lại khi broker tạm thời không sẵn sàng. Các service .NET xuất log dạng JSON ra console.
 
 Giới hạn mặc định là 100.000.000 VND; có thể thay đổi bằng biến môi trường `ORDER_MAX_AMOUNT` hoặc cấu hình `OrderProcessing:MaxOrderAmount` của Worker. Đơn có tổng tiền đúng bằng giới hạn vẫn được chấp nhận; chỉ đơn vượt giới hạn mới thất bại theo quy tắc này.
 

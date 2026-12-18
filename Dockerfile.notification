@@ -8,6 +8,7 @@ EXPOSE 8080
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY src/Notification.Service/Notification.Service.csproj src/Notification.Service/
+COPY src/Order.Persistence/Order.Persistence.csproj src/Order.Persistence/
 COPY src/OrderSystem.Shared/OrderSystem.Shared.csproj src/OrderSystem.Shared/
 RUN dotnet restore src/Notification.Service/Notification.Service.csproj
 COPY src/ src/

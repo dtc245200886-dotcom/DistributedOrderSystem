@@ -68,7 +68,9 @@ public class Worker : BackgroundService
             try
             {
                 connection = await factory.CreateConnectionAsync(stoppingToken);
-                channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+                channel = await connection.CreateChannelAsync(
+                    new CreateChannelOptions(true, true),
+                    stoppingToken);
 
                 await channel.QueueDeclareAsync(
                     queue: RabbitMqConstants.OrderCreatedQueue,
@@ -78,6 +80,25 @@ public class Worker : BackgroundService
                     arguments: null,
                     cancellationToken: stoppingToken
                 );
+                await channel.QueueDeclareAsync(
+                    queue: RabbitMqConstants.OrderCreatedRetryQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: new Dictionary<string, object?>
+                    {
+                        ["x-message-ttl"] = RabbitMqRetryPolicy.RetryDelayMilliseconds,
+                        ["x-dead-letter-exchange"] = string.Empty,
+                        ["x-dead-letter-routing-key"] = RabbitMqConstants.OrderCreatedQueue
+                    },
+                    cancellationToken: stoppingToken);
+                await channel.QueueDeclareAsync(
+                    queue: RabbitMqConstants.OrderCreatedDeadLetterQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    cancellationToken: stoppingToken);
 
                 _logger.LogInformation("Order.Worker connected to RabbitMQ successfully and listening to queue.");
                 break;
@@ -117,7 +138,7 @@ public class Worker : BackgroundService
                     if (orderEvent is null || orderEvent.OrderId == Guid.Empty)
                     {
                         _logger.LogWarning("Received an invalid OrderCreatedEvent message; discarding it.");
-                        await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+                        await DeadLetterAsync(channel, ea, stoppingToken);
                         return;
                     }
 
@@ -137,21 +158,12 @@ public class Worker : BackgroundService
                 catch (JsonException ex)
                 {
                     _logger.LogError(ex, "Invalid OrderCreatedEvent JSON; discarding message.");
-                    await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+                    await DeadLetterAsync(channel, ea, stoppingToken);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error processing message from queue.");
-                    try
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
+                    await RetryOrDeadLetterAsync(channel, ea, stoppingToken);
                 }
             };
 
@@ -285,6 +297,78 @@ public class Worker : BackgroundService
             messageId);
 
         _logger.LogInformation("Order {OrderId} successfully completed.", order.Id);
+    }
+
+    private async Task RetryOrDeadLetterAsync(
+        IChannel channel,
+        BasicDeliverEventArgs delivery,
+        CancellationToken cancellationToken)
+    {
+        var retry = RabbitMqRetryPolicy.TryGetNextRetryCount(
+            delivery.BasicProperties.Headers,
+            out var retryCount);
+        var destination = retry
+            ? RabbitMqConstants.OrderCreatedRetryQueue
+            : RabbitMqConstants.OrderCreatedDeadLetterQueue;
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            MessageId = delivery.BasicProperties.MessageId,
+            Headers = retry
+                ? RabbitMqRetryPolicy.WithRetryCount(delivery.BasicProperties.Headers, retryCount)
+                : delivery.BasicProperties.Headers is null
+                    ? null
+                    : new Dictionary<string, object?>(delivery.BasicProperties.Headers)
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: string.Empty,
+            routingKey: destination,
+            mandatory: true,
+            basicProperties: properties,
+            body: delivery.Body,
+            cancellationToken: cancellationToken);
+        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken);
+
+        if (retry)
+        {
+            _logger.LogWarning(
+                "Order message {MessageId} failed; scheduled retry {RetryCount} of {MaxRetryAttempts}.",
+                delivery.BasicProperties.MessageId,
+                retryCount,
+                RabbitMqRetryPolicy.MaxRetryAttempts);
+        }
+        else
+        {
+            _logger.LogError(
+                "Order message {MessageId} exhausted retries and was moved to {DeadLetterQueue}.",
+                delivery.BasicProperties.MessageId,
+                RabbitMqConstants.OrderCreatedDeadLetterQueue);
+        }
+    }
+
+    private async Task DeadLetterAsync(
+        IChannel channel,
+        BasicDeliverEventArgs delivery,
+        CancellationToken cancellationToken)
+    {
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            MessageId = delivery.BasicProperties.MessageId,
+            Headers = delivery.BasicProperties.Headers is null
+                ? null
+                : new Dictionary<string, object?>(delivery.BasicProperties.Headers)
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: string.Empty,
+            routingKey: RabbitMqConstants.OrderCreatedDeadLetterQueue,
+            mandatory: true,
+            basicProperties: properties,
+            body: delivery.Body,
+            cancellationToken: cancellationToken);
+        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken);
     }
 
     private static async Task ChangeStatusAndEnqueueEventAsync(

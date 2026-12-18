@@ -14,17 +14,20 @@ public class NotificationWorker : BackgroundService
     private readonly IHubContext<OrderNotificationHub> _hubContext;
     private readonly IConfiguration _configuration;
     private readonly NotificationWorkerStatus _workerStatus;
+    private readonly IServiceScopeFactory _scopeFactory;
 
     public NotificationWorker(
         ILogger<NotificationWorker> logger,
         IHubContext<OrderNotificationHub> hubContext,
         IConfiguration configuration,
-        NotificationWorkerStatus workerStatus)
+        NotificationWorkerStatus workerStatus,
+        IServiceScopeFactory scopeFactory)
     {
         _logger = logger;
         _hubContext = hubContext;
         _configuration = configuration;
         _workerStatus = workerStatus;
+        _scopeFactory = scopeFactory;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -60,7 +63,9 @@ public class NotificationWorker : BackgroundService
             try
             {
                 connection = await factory.CreateConnectionAsync(stoppingToken);
-                channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+                channel = await connection.CreateChannelAsync(
+                    new CreateChannelOptions(true, true),
+                    stoppingToken);
 
                 await channel.QueueDeclareAsync(
                     queue: RabbitMqConstants.OrderStatusChangedQueue,
@@ -70,6 +75,25 @@ public class NotificationWorker : BackgroundService
                     arguments: null,
                     cancellationToken: stoppingToken
                 );
+                await channel.QueueDeclareAsync(
+                    queue: RabbitMqConstants.OrderStatusChangedRetryQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: new Dictionary<string, object?>
+                    {
+                        ["x-message-ttl"] = RabbitMqRetryPolicy.RetryDelayMilliseconds,
+                        ["x-dead-letter-exchange"] = string.Empty,
+                        ["x-dead-letter-routing-key"] = RabbitMqConstants.OrderStatusChangedQueue
+                    },
+                    cancellationToken: stoppingToken);
+                await channel.QueueDeclareAsync(
+                    queue: RabbitMqConstants.OrderStatusChangedDeadLetterQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    cancellationToken: stoppingToken);
 
                 _logger.LogInformation("NotificationWorker connected to RabbitMQ successfully.");
                 break;
@@ -114,13 +138,42 @@ public class NotificationWorker : BackgroundService
                         string.IsNullOrWhiteSpace(statusEvent.Message))
                     {
                         _logger.LogWarning("Received an invalid OrderStatusChangedEvent message; discarding it.");
-                        await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+                        await DeadLetterAsync(channel, ea, stoppingToken);
                         return;
                     }
 
-                    _logger.LogInformation("Received StatusChanged for Order: {Id} -> {Status}", statusEvent.OrderId, statusEvent.NewStatus);
+                    if (!Guid.TryParse(ea.BasicProperties.MessageId, out var messageId))
+                    {
+                        _logger.LogWarning(
+                            "Received OrderStatusChangedEvent for {OrderId} without a valid message ID; discarding it.",
+                            statusEvent.OrderId);
+                        await DeadLetterAsync(channel, ea, stoppingToken);
+                        return;
+                    }
 
-                    await _hubContext.Clients.Group(statusEvent.OrderId.ToString()).SendAsync("ReceiveOrderNotification", statusEvent, cancellationToken: stoppingToken);
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var deduplicator = scope.ServiceProvider.GetRequiredService<NotificationMessageDeduplicator>();
+                    var wasProcessed = await deduplicator.ProcessOnceAsync(
+                        messageId,
+                        token => _hubContext.Clients
+                            .Group(statusEvent.OrderId.ToString())
+                            .SendAsync("ReceiveOrderNotification", statusEvent, cancellationToken: token),
+                        stoppingToken);
+
+                    if (wasProcessed)
+                    {
+                        _logger.LogInformation(
+                            "Forwarded status event {MessageId} for order {OrderId} to SignalR clients.",
+                            messageId,
+                            statusEvent.OrderId);
+                    }
+                    else
+                    {
+                        _logger.LogInformation(
+                            "Ignoring duplicate status event {MessageId} for order {OrderId}.",
+                            messageId,
+                            statusEvent.OrderId);
+                    }
 
                     await channel.BasicAckAsync(ea.DeliveryTag, multiple: false);
                 }
@@ -131,21 +184,12 @@ public class NotificationWorker : BackgroundService
                 catch (JsonException ex)
                 {
                     _logger.LogError(ex, "Invalid OrderStatusChangedEvent JSON; discarding message.");
-                    await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+                    await DeadLetterAsync(channel, ea, stoppingToken);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error processing status notification message.");
-                    try
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    }
-                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-
-                    await channel.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
+                    await RetryOrDeadLetterAsync(channel, ea, stoppingToken);
                 }
             };
 
@@ -169,5 +213,77 @@ public class NotificationWorker : BackgroundService
             await channel.DisposeAsync();
             await connection.DisposeAsync();
         }
+    }
+
+    private async Task RetryOrDeadLetterAsync(
+        IChannel channel,
+        BasicDeliverEventArgs delivery,
+        CancellationToken cancellationToken)
+    {
+        var retry = RabbitMqRetryPolicy.TryGetNextRetryCount(
+            delivery.BasicProperties.Headers,
+            out var retryCount);
+        var destination = retry
+            ? RabbitMqConstants.OrderStatusChangedRetryQueue
+            : RabbitMqConstants.OrderStatusChangedDeadLetterQueue;
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            MessageId = delivery.BasicProperties.MessageId,
+            Headers = retry
+                ? RabbitMqRetryPolicy.WithRetryCount(delivery.BasicProperties.Headers, retryCount)
+                : delivery.BasicProperties.Headers is null
+                    ? null
+                    : new Dictionary<string, object?>(delivery.BasicProperties.Headers)
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: string.Empty,
+            routingKey: destination,
+            mandatory: true,
+            basicProperties: properties,
+            body: delivery.Body,
+            cancellationToken: cancellationToken);
+        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken);
+
+        if (retry)
+        {
+            _logger.LogWarning(
+                "Status message {MessageId} failed; scheduled retry {RetryCount} of {MaxRetryAttempts}.",
+                delivery.BasicProperties.MessageId,
+                retryCount,
+                RabbitMqRetryPolicy.MaxRetryAttempts);
+        }
+        else
+        {
+            _logger.LogError(
+                "Status message {MessageId} exhausted retries and was moved to {DeadLetterQueue}.",
+                delivery.BasicProperties.MessageId,
+                RabbitMqConstants.OrderStatusChangedDeadLetterQueue);
+        }
+    }
+
+    private async Task DeadLetterAsync(
+        IChannel channel,
+        BasicDeliverEventArgs delivery,
+        CancellationToken cancellationToken)
+    {
+        var properties = new BasicProperties
+        {
+            Persistent = true,
+            MessageId = delivery.BasicProperties.MessageId,
+            Headers = delivery.BasicProperties.Headers is null
+                ? null
+                : new Dictionary<string, object?>(delivery.BasicProperties.Headers)
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: string.Empty,
+            routingKey: RabbitMqConstants.OrderStatusChangedDeadLetterQueue,
+            mandatory: true,
+            basicProperties: properties,
+            body: delivery.Body,
+            cancellationToken: cancellationToken);
+        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, cancellationToken);
     }
 }

@@ -1,12 +1,71 @@
+using System.Globalization;
+using System.Text;
+
 namespace OrderSystem.Shared;
 
 public static class RabbitMqConstants
 {
     // Queue 1: Order.API đẩy yêu cầu xử lý -> Order.Worker nhận
     public const string OrderCreatedQueue = "order.created.queue";
+    public const string OrderCreatedRetryQueue = "order.created.retry.queue";
+    public const string OrderCreatedDeadLetterQueue = "order.created.dead-letter.queue";
 
     // Queue 2: Order.Worker báo đổi trạng thái -> Notification.Service nhận
     public const string OrderStatusChangedQueue = "order.status.changed.queue";
+    public const string OrderStatusChangedRetryQueue = "order.status.changed.retry.queue";
+    public const string OrderStatusChangedDeadLetterQueue = "order.status.changed.dead-letter.queue";
+}
+
+public static class RabbitMqRetryPolicy
+{
+    public const string RetryCountHeader = "x-retry-count";
+    public const int MaxRetryAttempts = 3;
+    public const int RetryDelayMilliseconds = 5000;
+
+    public static bool TryGetNextRetryCount(IDictionary<string, object?>? headers, out int retryCount)
+    {
+        var currentCount = ReadRetryCount(headers);
+        if (currentCount >= MaxRetryAttempts)
+        {
+            retryCount = currentCount;
+            return false;
+        }
+
+        retryCount = currentCount + 1;
+        return true;
+    }
+
+    public static IDictionary<string, object?> WithRetryCount(
+        IDictionary<string, object?>? headers,
+        int retryCount)
+    {
+        var updatedHeaders = headers is null
+            ? new Dictionary<string, object?>()
+            : new Dictionary<string, object?>(headers);
+        updatedHeaders[RetryCountHeader] = retryCount;
+        return updatedHeaders;
+    }
+
+    private static int ReadRetryCount(IDictionary<string, object?>? headers)
+    {
+        if (headers is null || !headers.TryGetValue(RetryCountHeader, out var value))
+        {
+            return 0;
+        }
+
+        var parsed = value switch
+        {
+            byte number => number,
+            short number => number,
+            int number => number,
+            long number when number <= int.MaxValue && number >= int.MinValue => (int)number,
+            string text when int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) => number,
+            byte[] bytes when int.TryParse(Encoding.UTF8.GetString(bytes), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) => number,
+            _ => MaxRetryAttempts
+        };
+
+        return parsed < 0 ? MaxRetryAttempts : parsed;
+    }
 }
 
 public static class OrderEventTypes
