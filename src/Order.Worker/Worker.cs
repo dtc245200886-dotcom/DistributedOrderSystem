@@ -129,6 +129,13 @@ public class Worker : BackgroundService
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (model, ea) =>
             {
+                var correlationId = CorrelationId.CreateOrNormalize(
+                    CorrelationId.ReadFromHeaders(ea.BasicProperties.Headers));
+                using var logScope = _logger.BeginScope(new Dictionary<string, object?>
+                {
+                    ["CorrelationId"] = correlationId
+                });
+
                 try
                 {
                     var body = ea.Body.ToArray();
@@ -141,6 +148,8 @@ public class Worker : BackgroundService
                         await DeadLetterAsync(channel, ea, stoppingToken);
                         return;
                     }
+
+                    orderEvent = orderEvent with { CorrelationId = correlationId };
 
                     _logger.LogInformation("Received OrderCreatedEvent for OrderId: {OrderId}", orderEvent.OrderId);
                     var messageId = Guid.TryParse(ea.BasicProperties.MessageId, out var parsedMessageId)
@@ -238,6 +247,7 @@ public class Worker : BackgroundService
                 order,
                 OrderStatus.Failed,
                 "Đơn hàng không hợp lệ nên không thể xử lý.",
+                orderEvent.CorrelationId,
                 stoppingToken,
                 messageId);
             _logger.LogWarning("Order {OrderId} failed validation during processing.", order.Id);
@@ -251,6 +261,7 @@ public class Worker : BackgroundService
                 order,
                 OrderStatus.Processing,
                 "Đơn hàng đang được xử lý.",
+                orderEvent.CorrelationId,
                 stoppingToken);
         }
         else if (order.Status != nameof(OrderStatus.Processing))
@@ -261,6 +272,7 @@ public class Worker : BackgroundService
                 order,
                 OrderStatus.Failed,
                 "Đơn hàng có trạng thái không hợp lệ nên không thể xử lý.",
+                orderEvent.CorrelationId,
                 stoppingToken,
                 messageId);
             _logger.LogError("Order {OrderId} had unsupported status {OldStatus} and was marked failed.", order.Id, previousStatus);
@@ -277,6 +289,7 @@ public class Worker : BackgroundService
                 order,
                 OrderStatus.Failed,
                 "Đơn hàng vượt quá hạn mức xử lý.",
+                orderEvent.CorrelationId,
                 stoppingToken,
                 messageId);
             _logger.LogWarning(
@@ -293,6 +306,7 @@ public class Worker : BackgroundService
             order,
             OrderStatus.Completed,
             "Đơn hàng đã hoàn thành và sẵn sàng giao!",
+            orderEvent.CorrelationId,
             stoppingToken,
             messageId);
 
@@ -376,6 +390,7 @@ public class Worker : BackgroundService
         OrderEntity order,
         OrderStatus newStatus,
         string message,
+        string? correlationId,
         CancellationToken stoppingToken,
         Guid? processedMessageId = null)
     {
@@ -385,7 +400,8 @@ public class Worker : BackgroundService
             order.Status,
             newStatus.ToString(),
             message,
-            DateTime.UtcNow
+            DateTime.UtcNow,
+            correlationId
         );
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(stoppingToken);

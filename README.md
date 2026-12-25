@@ -59,6 +59,8 @@ Worker lưu ID message đã xử lý trong PostgreSQL cùng transaction cập nh
 
 Khi xử lý message gặp lỗi tạm thời, consumer thử lại tối đa 3 lần, cách nhau 5 giây; message vẫn lỗi sau các lần thử sẽ được đưa vào dead-letter queue. Message sai định dạng cũng được chuyển thẳng vào dead-letter queue để không bị bỏ mất âm thầm. Các queue là `order.created.dead-letter.queue` và `order.status.changed.dead-letter.queue`; cần kiểm tra và xử lý thủ công message ở đây. RabbitMQ automatic recovery được bật cho các service; API outbox và các consumer cũng thử kết nối lại khi broker tạm thời không sẵn sàng. Các service .NET xuất log dạng JSON ra console.
 
+Order API nhận correlation ID dạng GUID qua header `X-Correlation-ID`; nếu header thiếu hoặc không hợp lệ, API tạo ID mới. ID được trả lại trong response header, lưu trong event outbox, truyền qua RabbitMQ headers và payload sự kiện trạng thái, rồi được đưa vào structured log scope của API, Worker và Notification Service. Có thể dùng cùng ID để lọc log và theo dõi một request qua các service.
+
 Giới hạn mặc định là 100.000.000 VND; có thể thay đổi bằng biến môi trường `ORDER_MAX_AMOUNT` hoặc cấu hình `OrderProcessing:MaxOrderAmount` của Worker. Đơn có tổng tiền đúng bằng giới hạn vẫn được chấp nhận; chỉ đơn vượt giới hạn mới thất bại theo quy tắc này.
 
 Order API cung cấp các endpoint:

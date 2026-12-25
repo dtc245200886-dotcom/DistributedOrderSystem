@@ -3,6 +3,37 @@ using System.Text;
 
 namespace OrderSystem.Shared;
 
+public static class CorrelationId
+{
+    public const string HttpHeaderName = "X-Correlation-ID";
+    public const string RabbitMqHeaderName = "x-correlation-id";
+
+    public static string CreateOrNormalize(string? value) =>
+        Guid.TryParse(value, out var correlationId)
+            ? correlationId.ToString("D")
+            : Guid.NewGuid().ToString("D");
+
+    public static string? ReadFromHeaders(IDictionary<string, object?>? headers)
+    {
+        if (headers is null || !headers.TryGetValue(RabbitMqHeaderName, out var value))
+        {
+            return null;
+        }
+
+        var text = value switch
+        {
+            string stringValue => stringValue,
+            byte[] bytes => Encoding.UTF8.GetString(bytes),
+            ReadOnlyMemory<byte> memory => Encoding.UTF8.GetString(memory.Span),
+            _ => null
+        };
+
+        return Guid.TryParse(text, out var correlationId)
+            ? correlationId.ToString("D")
+            : null;
+    }
+}
+
 public static class RabbitMqConstants
 {
     // Queue 1: Order.API đẩy yêu cầu xử lý -> Order.Worker nhận
@@ -79,7 +110,8 @@ public record OrderCreatedEvent(
     Guid OrderId,
     string CustomerName,
     decimal TotalAmount,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    string? CorrelationId = null
 );
 
 // Message 2: Gửi mỗi khi Worker cập nhật trạng thái đơn hàng
@@ -89,5 +121,6 @@ public record OrderStatusChangedEvent(
     string OldStatus,
     string NewStatus,
     string Message,
-    DateTime Timestamp
+    DateTime Timestamp,
+    string? CorrelationId = null
 );

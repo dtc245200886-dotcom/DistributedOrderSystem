@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Order.Persistence.Data;
 using Order.Persistence.Models;
@@ -138,8 +139,16 @@ public class OutboxPublisher : BackgroundService
             var properties = new BasicProperties
             {
                 Persistent = true,
-                MessageId = message.Id.ToString()
+                MessageId = message.Id.ToString(),
+                Headers = CreateHeaders(message.Payload)
             };
+            var correlationId = CorrelationId.ReadFromHeaders(properties.Headers);
+            using var logScope = correlationId is null
+                ? null
+                : _logger.BeginScope(new Dictionary<string, object?>
+                {
+                    ["CorrelationId"] = correlationId
+                });
 
             await channel.BasicPublishAsync(
                 exchange: string.Empty,
@@ -151,7 +160,28 @@ public class OutboxPublisher : BackgroundService
 
             message.PublishedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(stoppingToken);
-            _logger.LogInformation("Published outbox message {MessageId} of type {EventType}.", message.Id, message.EventType);
+            _logger.LogInformation(
+                "Published outbox message {MessageId} of type {EventType}.",
+                message.Id,
+                message.EventType);
         }
+    }
+
+    private static IDictionary<string, object?>? CreateHeaders(string payload)
+    {
+        using var document = JsonDocument.Parse(payload);
+        if (!document.RootElement.TryGetProperty(nameof(OrderCreatedEvent.CorrelationId), out var property) ||
+            property.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var correlationId = property.GetString();
+        return Guid.TryParse(correlationId, out var parsedCorrelationId)
+            ? new Dictionary<string, object?>
+            {
+                [CorrelationId.RabbitMqHeaderName] = parsedCorrelationId.ToString("D")
+            }
+            : null;
     }
 }

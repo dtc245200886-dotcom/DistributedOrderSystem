@@ -8,7 +8,7 @@ using OrderSystem.Shared;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.ClearProviders();
-builder.Logging.AddJsonConsole();
+builder.Logging.AddJsonConsole(options => options.IncludeScopes = true);
 
 // Add services to the container
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
@@ -27,6 +27,7 @@ builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
         policy.WithOrigins(allowedOrigins)
+            .WithExposedHeaders(CorrelationId.HttpHeaderName)
             .AllowAnyHeader()
             .AllowAnyMethod());
 });
@@ -40,6 +41,22 @@ builder.Services.AddSwaggerGen();
 var app = builder.Build();
 
 // Configure the HTTP request pipeline
+app.Use(async (context, next) =>
+{
+    var correlationId = CorrelationId.CreateOrNormalize(
+        context.Request.Headers[CorrelationId.HttpHeaderName].FirstOrDefault());
+    context.Request.Headers[CorrelationId.HttpHeaderName] = correlationId;
+    context.Response.Headers[CorrelationId.HttpHeaderName] = correlationId;
+
+    using (app.Logger.BeginScope(new Dictionary<string, object?>
+    {
+        ["CorrelationId"] = correlationId
+    }))
+    {
+        await next();
+    }
+});
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -64,7 +81,11 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Endpoint 1: POST /orders - Tạo đơn hàng mới
-app.MapPost("/orders", async (CreateOrderRequest request, OrderDbContext db, ILogger<Program> logger) =>
+app.MapPost("/orders", async (
+    CreateOrderRequest request,
+    HttpContext context,
+    OrderDbContext db,
+    ILogger<Program> logger) =>
 {
     if (string.IsNullOrWhiteSpace(request.CustomerName) || request.Items is null || request.Items.Count == 0)
     {
@@ -111,7 +132,8 @@ app.MapPost("/orders", async (CreateOrderRequest request, OrderDbContext db, ILo
         orderEntity.Id,
         orderEntity.CustomerName,
         orderEntity.TotalAmount,
-        orderEntity.CreatedAt
+        orderEntity.CreatedAt,
+        CorrelationId.CreateOrNormalize(context.Request.Headers[CorrelationId.HttpHeaderName].FirstOrDefault())
     );
 
     await using (var transaction = await db.Database.BeginTransactionAsync())

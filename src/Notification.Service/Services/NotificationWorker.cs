@@ -124,6 +124,13 @@ public class NotificationWorker : BackgroundService
             var consumer = new AsyncEventingBasicConsumer(channel);
             consumer.ReceivedAsync += async (model, ea) =>
             {
+                var correlationId = CorrelationId.CreateOrNormalize(
+                    CorrelationId.ReadFromHeaders(ea.BasicProperties.Headers));
+                using var logScope = _logger.BeginScope(new Dictionary<string, object?>
+                {
+                    ["CorrelationId"] = correlationId
+                });
+
                 try
                 {
                     var body = ea.Body.ToArray();
@@ -141,6 +148,8 @@ public class NotificationWorker : BackgroundService
                         await DeadLetterAsync(channel, ea, stoppingToken);
                         return;
                     }
+
+                    statusEvent = statusEvent with { CorrelationId = correlationId };
 
                     if (!Guid.TryParse(ea.BasicProperties.MessageId, out var messageId))
                     {
